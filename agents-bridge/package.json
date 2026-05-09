@@ -1,0 +1,23 @@
+{
+  "name": "trading-swarm-agents-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tiny Node shim that lets the Python daemon call @cursor/sdk Agent.prompt for one-shot LLM agent invocations.",
+  "type": "module",
+  "main": "dist/run.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/run.ts"
+  },
+  "dependencies": {
+    "@cursor/sdk": "latest"
+  },
+  "devDependencies": {
+    "tsx": "^4.21.0",
+    "typescript": "^5.5.0",
+    "@types/node": "^20.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

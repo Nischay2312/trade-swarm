@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trading-swarm"
+version = "0.1.0"
+description = "Personal multi-agent trading research bot. Suggests, paper-trades, journals, learns."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "trading-swarm" }]
+dependencies = [
+    "yfinance>=0.2.40",
+    "pandas>=2.2.0",
+    "pydantic>=2.6.0",
+    "tomli>=2.0.1; python_version < '3.11'",
+    "python-dotenv>=1.0.1",
+    "apscheduler>=3.10.4",
+    "rich>=13.7.0",
+    "typer>=0.12.0",
+    "httpx>=0.27.0",
+    "discord.py>=2.4.0",
+]
+
+[project.scripts]
+swarm = "swarm.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["swarm*"]
+exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+swarm = ["storage/schema.sql"]

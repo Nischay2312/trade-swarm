@@ -1,0 +1,225 @@
+# trading-swarm config — copy this to config.toml and edit.
+# Anything not present in your config.toml falls back to the values shown here.
+
+[app]
+data_dir = "./data"
+base_currency = "USD"
+
+# -----------------------------------------------------------------------------
+# Providers — pick which adapter handles each role.
+# -----------------------------------------------------------------------------
+[providers]
+market_data = "yfinance"   # yfinance (alpaca bars = future)
+news        = "finnhub"    # none | finnhub | finnhub_agg (merged general + company-news)
+broker      = "paper"      # paper | alpaca_paper | alpaca
+finnhub_api_key_env = "FINNHUB_API_KEY"
+alpaca_api_key_env    = "ALPACA_API_KEY"
+alpaca_api_secret_env = "ALPACA_API_SECRET"
+alpaca_base_url_env   = "ALPACA_BASE_URL"   # https://paper-api.alpaca.markets for paper
+
+# -----------------------------------------------------------------------------
+# Agents — the LLM bridge.
+#
+#   backend = "auto"   tries SDK first, falls back to cursor-agent CLI, then
+#                       to the offline stub. Best default for "just runs."
+#   backend = "stub"   forces the offline deterministic backend. No keys.
+#   backend = "sdk"    forces the @cursor/sdk Node bridge. Requires:
+#                          1. CURSOR_API_KEY in .env
+#                          2. agents-bridge/ built (`cd agents-bridge && npm i && npm run build`)
+#   backend = "cli"    forces the cursor-agent CLI. Requires `cursor-agent`
+#                       on PATH and CURSOR_API_KEY in .env.
+# -----------------------------------------------------------------------------
+[agents]
+backend          = "auto"
+model            = "composer-2"     # required for SDK local runtime (use "default" or "composer-2")
+timeout_sec      = 90
+retries          = 1
+embedding_model  = "hash-stub"     # or "openai:text-embedding-3-small" if OPENAI_API_KEY set
+embedding_dim    = 256             # ignored for OpenAI (uses model's native dim)
+sdk_bridge_dir   = "agents-bridge"
+cli_binary       = "cursor-agent"
+auto_open_paper  = true            # unattended paper: open when Risk accepts (set false to require manual Discord/CLI trades)
+
+# -----------------------------------------------------------------------------
+# Daemon — how often jobs fire when running `swarm daemon`.
+# -----------------------------------------------------------------------------
+[daemon]
+tick_minutes        = 30
+news_minutes        = 15
+snapshot_minutes    = 5
+max_concurrent_ticks = 1
+
+# -----------------------------------------------------------------------------
+# Discovery — trending tickers beyond [[watchlist]] (Finnhub + optional Reddit/RSS).
+# Merged into daemon ticks / news / price refresh until TTL prunes them.
+# -----------------------------------------------------------------------------
+[discovery]
+enabled = true
+ttl_hours = 72
+merge_limit = 35
+finnhub_general = true
+reddit_enabled = true
+reddit_subreddits = ["wallstreetbets", "stocks", "investing"]
+reddit_posts = 28
+rss_feeds = []   # e.g. "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC..."
+rss_feed_limit = 8
+discovery_interval_minutes = 45
+
+# -----------------------------------------------------------------------------
+# Portfolio — fund-manager style rotation + sizing (auto-paper).
+# -----------------------------------------------------------------------------
+[portfolio]
+enabled = true
+max_positions = 20
+max_actions_per_tick = 6
+close_reason = "rotate"
+# Sizing / risk overlays:
+max_position_pct = 0.08
+target_vol_20d_pct = 2.0
+corr_max = 0.85
+pause_on_drawdown_pct = -12.0
+drawdown_lookback_days = 30
+max_sector_pct = 0.35
+# Optional manual map for sector caps (best-effort):
+# sector_map = { AAPL = "tech", MSFT = "tech", JPM = "financials" }
+
+# -----------------------------------------------------------------------------
+# Execution — Alpaca pre-flight (clock, buying power, optional same-day exit block).
+#   mode = "standard"  — only broker-side rules (legacy behaviour).
+#   mode = "cash"      — session must be open; BUY notional <= buying_power;
+#                        optional same-day close blocked (NYSE calendar).
+#   mode = "pdt_safe"  — like cash, plus block opens when daytrade_count >=
+#                        pdt_skip_opens_at_daytrade_count (set to 3 on margin;
+#                        default 999 disables this check).
+# -----------------------------------------------------------------------------
+[execution]
+mode = "standard"
+block_same_day_close = true
+pdt_skip_opens_at_daytrade_count = 999
+strict_preflight = true
+
+# -----------------------------------------------------------------------------
+# Maintainer — health scan + feedback bundle + optional cursor-agent + Discord summary.
+#
+#   * Every ``interval_minutes`` (when enabled on ``swarm daemon``/``serve``), rebuilds
+#     ``data/maintainer/last_bundle.txt`` (heuristic health findings, feedback JSONL,
+#     log tail).
+#   * ``invoke_cursor_cli=true`` runs Cursor ``agent`` headlessly (``--print --trust``,
+#     workspace set to repo root; short argv prompt points at ``last_agent_prompt.txt``).
+#     Needs ``CURSOR_API_KEY``. The agent reads the bundle paths from that file and may
+#     edit the repo — **high risk**.
+#   * ``repair_command`` runs after the agent (restart script, etc.). Placeholders:
+#     {bundle_path} {data_dir} {repo_root} {health_json}
+#   * ``notify_discord`` posts to the same channel as ``swarm notify`` (bot token +
+#     ``DISCORD_NOTIFY_CHANNEL_ID``).
+#   * ``notify_when``: always | issues_or_feedback | errors_only | never
+# -----------------------------------------------------------------------------
+[maintainer]
+enabled = false
+interval_minutes = 20
+log_glob = "logs/*.log"
+log_tail_lines = 400
+feedback_tail_entries = 40
+health_scan_enabled = true
+invoke_cursor_cli = false
+# agent_cli_binary = ""   # empty = use [agents].cli_binary (path to agent.cmd / cursor-agent)
+agent_timeout_sec = 900
+repair_command = ""
+repair_use_shell = true
+repair_timeout_sec = 3600
+notify_discord = true
+notify_when = "issues_or_feedback"
+notify_mention = true
+notify_cooldown_minutes = 45
+
+# -----------------------------------------------------------------------------
+# Supervisor (optional) — ``swarm supervisor`` starts ``serve`` + periodic maintainer.
+# Set **[maintainer].enabled = false** here so ``serve`` does not duplicate maintainer jobs.
+# Audit trail: ``data/maintainer/runs.jsonl``. Restart flag: ``data/maintainer/restart_serve_requested.txt``
+# (written by the maintainer agent, ``repair_command``, or ``swarm maintainer-request-restart``).
+# -----------------------------------------------------------------------------
+
+# -----------------------------------------------------------------------------
+# Alerts — Discord by default. Uses DISCORD_WEBHOOK_URL from .env.
+# accepted_only=true means blocked/low-confidence signals are logged but not
+# sent to Discord; set false while debugging if you want every signal.
+# -----------------------------------------------------------------------------
+[alerts]
+enabled                     = true
+provider                    = "discord"   # discord | none
+accepted_only               = true
+discord_webhook_env         = "DISCORD_WEBHOOK_URL"
+discord_username            = "trading-swarm"
+discord_mention_user_id_env = "DISCORD_MENTION_USER_ID"
+# --- Inbound bot (slash commands) -------------------------------------------
+# These only matter when you run `swarm discord`. The daemon does NOT need
+# them — it only uses the webhook above.
+discord_bot_token_env       = "DISCORD_BOT_TOKEN"
+discord_bot_guild_id_env    = "DISCORD_GUILD_ID"
+discord_bot_allowed_users_env = "DISCORD_ALLOWED_USERS"
+# Channel id for `swarm notify "..."` (bot posts here; optional @mention via
+# discord_mention_user_id_env). Not used by the webhook.
+discord_notify_channel_env    = "DISCORD_NOTIFY_CHANNEL_ID"
+# If set in .env, the slash bot posts this text once when it first connects
+# (same channel as discord_notify_channel_env). Optional @mention if
+# discord_mention_user_id_env is set.
+discord_on_ready_message_env   = "DISCORD_ON_READY_MESSAGE"
+
+# -----------------------------------------------------------------------------
+# Watchlist — symbols the daemon tracks. yfinance ticker conventions:
+#   US      AAPL, MSFT, ...
+#   TSX     SHOP.TO, RY.TO
+#   TSXV    .V suffix
+#   Crypto  BTC-USD, ETH-USD
+# -----------------------------------------------------------------------------
+[[watchlist]]
+ticker      = "AAPL"
+exchange    = "NASDAQ"
+asset_class = "equity"
+currency    = "USD"
+
+[[watchlist]]
+ticker      = "MSFT"
+exchange    = "NASDAQ"
+asset_class = "equity"
+currency    = "USD"
+
+[[watchlist]]
+ticker      = "SHOP.TO"
+exchange    = "TSX"
+asset_class = "equity"
+currency    = "CAD"
+
+[[watchlist]]
+ticker      = "RY.TO"
+exchange    = "TSX"
+asset_class = "equity"
+currency    = "CAD"
+
+# -----------------------------------------------------------------------------
+# Risk rules — consulted by the Risk/Sanity agent.
+# -----------------------------------------------------------------------------
+[risk]
+max_position_pct       = 0.05
+max_sector_pct         = 0.25
+min_confidence         = 0.6
+earnings_blackout_days = 2
+
+# ---------------------------------------------------------------------------
+# Curator — substring keyword warnings on headlines (fed into Risk context).
+# The daemon logs batch hits periodically; ticks always see curator_warnings live.
+# ---------------------------------------------------------------------------
+[curator]
+enabled = false
+block_keywords = [
+  # "chapter 11",
+  # "SEC charges",
+]
+
+
+# -----------------------------------------------------------------------------
+# Paper account — starting equity for the local in-memory paper broker.
+# -----------------------------------------------------------------------------
+[paper]
+starting_cash = 100000.0
+currency      = "USD"

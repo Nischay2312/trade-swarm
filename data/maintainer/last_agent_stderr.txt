@@ -1,0 +1,1 @@
+S: Increase limits for faster responses You're out of usage. Switch to Auto, or ask your admin to increase your limit to continue.

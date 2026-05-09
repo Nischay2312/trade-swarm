@@ -1,0 +1,176 @@
+# trading-swarm config — copy this to config.toml and edit.
+# Anything not present in your config.toml falls back to the values shown here.
+
+[app]
+data_dir = "./data"
+base_currency = "USD"
+
+# -----------------------------------------------------------------------------
+# Providers — pick which adapter handles each role.
+# -----------------------------------------------------------------------------
+[providers]
+market_data = "yfinance"   # yfinance | alpaca | polygon (M5+)
+news        = "finnhub"    # none | finnhub | finnhub_agg | marketaux (M2+)
+broker      = "alpaca_paper"   # paper = local sim; alpaca_paper = Alpaca REST (uses ALPACA_* in .env)
+finnhub_api_key_env = "FINNHUB_API_KEY"
+alpaca_api_key_env    = "ALPACA_API_KEY"
+alpaca_api_secret_env = "ALPACA_API_SECRET"
+alpaca_base_url_env   = "ALPACA_BASE_URL"
+
+# -----------------------------------------------------------------------------
+# Agents — the LLM bridge.
+#
+#   backend = "auto"   tries SDK first, falls back to cursor-agent CLI, then
+#                       to the offline stub. Best default for "just runs."
+#   backend = "stub"   forces the offline deterministic backend. No keys.
+#   backend = "sdk"    forces the @cursor/sdk Node bridge. Requires:
+#                          1. CURSOR_API_KEY in .env
+#                          2. agents-bridge/ built (`cd agents-bridge && npm i && npm run build`)
+#   backend = "cli"    forces the cursor-agent CLI. Requires `cursor-agent`
+#                       on PATH and CURSOR_API_KEY in .env.
+# -----------------------------------------------------------------------------
+[agents]
+backend          = "sdk"
+model            = "composer-2"
+timeout_sec      = 90
+retries          = 1
+embedding_model  = "hash-stub"     # or "openai:text-embedding-3-small" if OPENAI_API_KEY set
+embedding_dim    = 256             # ignored for OpenAI (uses model's native dim)
+sdk_bridge_dir   = "agents-bridge"
+#   Full path below = Cursor CLI when `agent` is not on PATH (same as
+#   `$env:LOCALAPPDATA\cursor-agent\agent.cmd`). Override if your Windows user differs.
+cli_binary       = "C:/Users/nisch/AppData/Local/cursor-agent/agent.cmd"
+auto_open_paper  = true            # auto-submit when Risk accepts (Alpaca paper or local paper)
+
+# -----------------------------------------------------------------------------
+# Daemon — how often jobs fire when running `swarm daemon`.
+# -----------------------------------------------------------------------------
+[daemon]
+tick_minutes        = 30
+news_minutes        = 15
+snapshot_minutes    = 15
+max_concurrent_ticks = 5
+
+# -----------------------------------------------------------------------------
+# Discovery — auto-pick tickers from Finnhub headlines + Reddit (optional RSS URLs).
+# -----------------------------------------------------------------------------
+[discovery]
+enabled = true
+ttl_hours = 72
+merge_limit = 75
+finnhub_general = true
+reddit_enabled = true
+reddit_subreddits = ["wallstreetbets", "stocks", "investing"]
+reddit_posts = 28
+rss_feeds = []
+rss_feed_limit = 8
+discovery_interval_minutes = 10
+
+[portfolio]
+enabled = true
+max_positions = 20
+max_actions_per_tick = 6
+close_reason = "rotate"
+max_position_pct = 0.08
+target_vol_20d_pct = 2.0
+corr_max = 0.85
+pause_on_drawdown_pct = -12.0
+drawdown_lookback_days = 30
+max_sector_pct = 0.35
+
+# Alpaca cash-account friendly: no off-hours / over-BP submits; no same-day exits.
+[execution]
+mode = "cash"
+block_same_day_close = true
+strict_preflight = true
+
+# Maintainer — see config.example.toml for full keys. Set enabled=true + invoke_cursor_cli=true
+# when you want periodic cursor-agent runs (CURSOR_API_KEY + DISCORD_NOTIFY_CHANNEL_ID for pings).
+[maintainer]
+enabled = false
+interval_minutes = 1
+log_glob = "logs/*.log"
+log_tail_lines = 4000
+feedback_tail_entries = 40
+health_scan_enabled = true
+invoke_cursor_cli = true
+# Same as [agents].cli_binary if empty; set explicitly if you only fix maintainer PATH.
+agent_cli_binary = "C:/Users/nisch/AppData/Local/cursor-agent/agent.cmd"
+agent_timeout_sec = 900
+repair_command = ""
+repair_use_shell = true
+repair_timeout_sec = 3600
+notify_discord = true
+notify_when = "issues_or_feedback"
+notify_mention = true
+notify_cooldown_minutes = 5
+
+# -----------------------------------------------------------------------------
+# Alerts — Discord webhook outbound + (optional) bot inbound.
+# -----------------------------------------------------------------------------
+[alerts]
+enabled                       = true
+provider                      = "discord"
+accepted_only                 = true
+discord_webhook_env           = "DISCORD_WEBHOOK_URL"
+discord_username              = "trading-swarm"
+discord_mention_user_id_env   = "DISCORD_MENTION_USER_ID"
+discord_bot_token_env         = "DISCORD_BOT_TOKEN"
+discord_bot_guild_id_env      = "DISCORD_GUILD_ID"
+discord_bot_allowed_users_env = "DISCORD_ALLOWED_USERS"
+discord_notify_channel_env    = "DISCORD_NOTIFY_CHANNEL_ID"
+
+# -----------------------------------------------------------------------------
+# Watchlist — symbols the daemon tracks. yfinance ticker conventions:
+#   US      AAPL, MSFT, ...
+#   TSX     SHOP.TO, RY.TO
+#   TSXV    .V suffix
+#   Crypto  BTC-USD, ETH-USD
+# -----------------------------------------------------------------------------
+[[watchlist]]
+ticker      = "AAPL"
+exchange    = "NASDAQ"
+asset_class = "equity"
+currency    = "USD"
+
+[[watchlist]]
+ticker      = "MSFT"
+exchange    = "NASDAQ"
+asset_class = "equity"
+currency    = "USD"
+
+[[watchlist]]
+ticker      = "SHOP.TO"
+exchange    = "TSX"
+asset_class = "equity"
+currency    = "CAD"
+
+[[watchlist]]
+ticker      = "RY.TO"
+exchange    = "TSX"
+asset_class = "equity"
+currency    = "CAD"
+
+# -----------------------------------------------------------------------------
+# Risk rules → passed into Risk agent + stub gate.
+#   Larger max_position_pct / lower min_confidence = MORE sizing + MORE trades accepted
+#   (higher volatility; not “more profit,” just more exposure on paper).
+# Conservative defaults in config.example.toml; below is a more aggressive paper preset.
+# -----------------------------------------------------------------------------
+[risk]
+# Max fraction of (equity estimate) for suggested size on one name — was 0.05
+max_position_pct       = 0.90
+# Policy hint for LLM Risk; not hard-enforced in code
+max_sector_pct         = 0.50
+# Below this (analyst + critic delta), stub Risk rejects; lower = accept borderline ideas
+min_confidence         = 0.10
+# Shown to Risk as policy; does not auto-block calendar earnings in code today
+earnings_blackout_days = 0
+
+# -----------------------------------------------------------------------------
+# Paper account — used only when broker = "paper". With alpaca_paper, Alpaca sets
+# your paper buying power — reset/size that in Alpaca dashboard if you want ~$1000.
+# -----------------------------------------------------------------------------
+[paper]
+starting_cash = 1000.0
+currency      = "USD"

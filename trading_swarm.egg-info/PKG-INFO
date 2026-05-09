@@ -1,0 +1,231 @@
+Metadata-Version: 2.4
+Name: trading-swarm
+Version: 0.1.0
+Summary: Personal multi-agent trading research bot. Suggests, paper-trades, journals, learns.
+Author: trading-swarm
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: yfinance>=0.2.40
+Requires-Dist: pandas>=2.2.0
+Requires-Dist: pydantic>=2.6.0
+Requires-Dist: tomli>=2.0.1; python_version < "3.11"
+Requires-Dist: python-dotenv>=1.0.1
+Requires-Dist: apscheduler>=3.10.4
+Requires-Dist: rich>=13.7.0
+Requires-Dist: typer>=0.12.0
+Requires-Dist: httpx>=0.27.0
+
+# trading-swarm
+
+Personal, self-hosted trading research bot. Scouts markets and news, runs short-lived
+LLM agents to analyze candidates, journals every decision, paper-trades the
+suggestions, and learns from outcomes via retrieval over its own journal. Final
+buy/sell decisions stay with the human; the bot proposes, you dispose.
+
+> Status: **Milestone 2 — agent loop running end-to-end with offline stub by default**.
+> Real LLM backends are opt-in via config; everything else (data, journal, scheduler,
+> memory, paper trading) works without API keys.
+
+## What's working today
+
+- Pluggable adapters for **market data** (yfinance), **news** (stub today, real ones
+  in M3+), **broker** (in-memory paper) — switchable via TOML config, asset-class
+  agnostic so crypto fits in as a new adapter.
+- **SQLite journal** as single source of truth: bars, news, signals, orders, fills,
+  trades, account snapshots, **agent runs (audit trail)**, **reflections**, and
+  **embeddings**.
+- **APScheduler daemon** with cron jobs: refresh prices, refresh news, mark-to-market,
+  run analysis tick.
+- **Agent pipeline** (Scout → Analyst → Critic → Risk → optional paper open) with
+  Pydantic-validated JSON contracts at every boundary, retried on schema failure,
+  every call logged to `agent_runs`.
+- **Bridge layer** — one Python interface, three swappable backends:
+  - **Stub** (default, offline, deterministic) — proves the loop without API keys.
+  - **`@cursor/sdk` via Node subprocess** — the recommended real backend.
+  - **`cursor-agent` CLI** — alternative if you'd rather not run Node.
+- **Memory layers**:
+  - **L1 Episodic** — every event in SQLite.
+  - **L2 Semantic** — embeddings (HashEmbedder stub or OpenAI) + brute-force cosine
+    top-k retrieval. Indexed automatically: news, theses, reflections.
+  - **L3 Procedural** — SQL views (`v_winrate_by_horizon`, `v_recent_drawdown`,
+    `v_agent_activity`, …) folded into agent prompts as base-rate stats.
+  - **L4 Reflective** — Reflector agent writes a postmortem after every closed trade
+    (interface ready; auto-trigger lands with auto-close in M3+).
+
+## Why this exists
+
+Sitting in front of a screen analyzing news + charts is not a good use of a working
+day. This project automates the boring 90% (ingestion, summarization, journalling,
+paper trading, performance tracking) and leaves *do I click buy?* to the human.
+
+Every external dependency (market data, news, broker, LLM) sits behind an interface
+so it can be swapped via config without touching application code.
+
+## Architecture (1-page view)
+
+```
+                       config.toml (pick providers + agent backend)
+                              │
+                              ▼
+   APScheduler ──► Daemon ──► Providers (MarketData / News / Broker)
+                     │              │
+                     │              ▼
+                     │           SQLite journal  ◄────── trade outcomes
+                     │              ▲                       (Reflector)
+                     │              │
+                     ▼              │
+              Bridge (one of):
+                ├─ stub       (offline, deterministic)
+                ├─ sdk        (@cursor/sdk via Node subprocess)
+                └─ cli        (cursor-agent subprocess)
+                     │
+                     ▼
+              Short-lived agents:
+                Scout → Analyst → Critic → Risk → Reporter
+                          ▲
+                          │ retrieves past similar reflections + base-rate stats
+```
+
+## Quick start (offline, no keys, no Node)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install -e .
+
+Copy-Item config.example.toml config.toml
+Copy-Item .env.example .env
+
+python -m swarm doctor
+python -m swarm fetch AAPL --days 60
+python -m swarm tick AAPL
+python -m swarm tick                    # all watchlist symbols
+python -m swarm agents                  # audit-trail summary
+python -m swarm daemon                  # blocking, Ctrl+C to stop
+```
+
+The default `agents.backend = "auto"` picks the offline `stub` until you opt into a
+real backend (see below). `swarm tick AAPL` will print a panel with side, confidence,
+horizon, bull/bear, critic delta, and risk verdict — all heuristic, all schema-correct.
+
+## Turning on the Cursor SDK backend
+
+This is the recommended real backend. Better error handling, MCP support if you ever
+need it, and `Agent.prompt` is exactly the right shape for our short-lived calls.
+
+```powershell
+# 1. Build the Node bridge (one-time)
+cd agents-bridge
+npm install
+npm run build
+cd ..
+
+# 2. Add your key to .env
+#   CURSOR_API_KEY=cursor_...
+
+# 3. Either let auto-detection pick it up, or force it:
+#   In config.toml, [agents] backend = "sdk"
+python -m swarm doctor       # confirms agents.backend resolves to "sdk"
+python -m swarm tick AAPL    # now uses real LLM
+```
+
+## Turning on the `cursor-agent` CLI backend
+
+Simpler — no Node toolchain — but slightly more brittle (we parse the last JSON
+object out of stdout). Use this if you prefer.
+
+```powershell
+# 1. Make sure `cursor-agent` is on PATH and CURSOR_API_KEY is in .env
+# 2. In config.toml, [agents] backend = "cli"
+#    If your version uses different flags, override:
+#    cli_binary = "cursor-agent --print"
+python -m swarm doctor
+python -m swarm tick AAPL
+```
+
+## Memory: how "the system learns"
+
+Be wary of vendors selling self-learning AI. Useful "learning" at this scale is
+**four boring layers stacked**, not online weight updates:
+
+| Layer | What it is | Where |
+|---|---|---|
+| L1 Episodic | every event: bar, news, signal, order, fill, snapshot | SQLite |
+| L2 Semantic | embeddings of theses, news, reflections | `embeddings` table; cosine top-k |
+| L3 Procedural | computed stats: win rate by horizon / ticker, drawdown | SQL views in `schema.sql` |
+| L4 Reflective | LLM-written postmortems after closed trades | `reflections` table + L2 indexed |
+
+`build_context(symbol)` queries all four layers before each analyst tick and stuffs
+the result into the prompt as structured JSON. The Critic agent is required to cite
+at least one prior reflection or stat row when adjusting confidence — that's the
+discipline that keeps "memory" from being decoration.
+
+Embeddings start with a deterministic **HashEmbedder** stub so the system runs offline.
+Set `agents.embedding_model = "openai:text-embedding-3-small"` and `OPENAI_API_KEY` in
+`.env` to upgrade in place — same retrieval code, real semantic quality.
+
+## Milestones
+
+| # | Goal | Status |
+|---|------|--------|
+| M1 | Foundation: data + paper broker + journal + CLI | done |
+| **M2** | **Agent pipeline + Bridge (stub/SDK/CLI) + memory layers + daemon** | **done** |
+| M3 | Real news provider (Marketaux), aggregator, M3 alert sender (Telegram), auto-close at horizon | next |
+| M4 | Real embedding model wired by default, Reflector auto-trigger on close, Curator agent (weekly meta-rules) | pending |
+| M5 | Real paper brokers (Alpaca, IBKR) behind the same Broker interface | pending |
+| M6 | Performance dashboard (hit rate, drawdown, P&L by sector/source) | pending |
+
+## Design principles
+
+1. **Boring scheduler, smart agents.** The daemon is a cron loop. Intelligence lives
+   in short, bounded, schema-validated LLM calls — never in a long-running agent.
+2. **Adapters everywhere.** Market data, news, broker, LLM bridge are interfaces.
+   Swapping is a config change.
+3. **Asset-class-agnostic core.** Symbols carry `asset_class` and `currency`, so
+   crypto / FX / futures slot in as new adapters.
+4. **Journal as ground truth.** Every signal, agent run, fill, and outcome is
+   appended to SQLite. "The bot is learning" must always cash out as
+   "the bot is querying its journal."
+5. **Suggest, don't execute (yet).** Real-money execution is gated behind explicit
+   per-trade human confirmation until paper-trading metrics earn that gate being
+   removed.
+6. **Stub-first.** Every external dependency has an offline-capable stub so the
+   loop runs end-to-end without API keys. Real backends are upgrades, not gates.
+
+## Repo layout
+
+```
+trading-swarm/
+├── README.md
+├── pyproject.toml / requirements.txt
+├── config.example.toml          # providers, agent backend, daemon intervals
+├── .env.example                 # API keys (only needed for real backends)
+├── agents-bridge/               # tiny TS package — Cursor SDK shim
+│   ├── package.json
+│   ├── tsconfig.json
+│   └── src/run.ts
+└── swarm/
+    ├── core.py                  # dataclasses (Symbol, Bar, Order, Position, ...)
+    ├── config.py                # TOML loader → Config
+    ├── cli.py                   # typer entry: tick, daemon, agents, reflect, ...
+    ├── daemon.py                # APScheduler loop
+    ├── providers/               # market_data, news, broker adapters + registry
+    ├── agents/                  # Bridge + orchestrator + prompts + schemas
+    │   ├── bridge.py
+    │   ├── bridge_stub.py
+    │   ├── bridge_sdk.py
+    │   ├── bridge_cli.py
+    │   ├── prompts.py
+    │   ├── schemas.py
+    │   └── orchestrator.py
+    └── storage/
+        ├── schema.sql           # + agent_runs, reflections, embeddings, views
+        ├── journal.py
+        ├── embeddings.py        # Embedder interface + HashEmbedder + cosine top-k
+        └── stats.py             # helpers over the SQL views
+```
+
+## License
+
+Personal project, no license declared. Treat as private until that changes.
